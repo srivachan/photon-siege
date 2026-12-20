@@ -23,6 +23,7 @@ KO_POINTS = 3
 BODY_COOLDOWN = 1.0           # seconds between body-hit points from one shooter
 MAX_DAMAGE = 60               # most damage one tag hit may claim
 RESPAWN = 5.0                 # seconds out after a knockout
+SIG_LEN = 56     # outfit signature: 2 body regions x 28 colour bins
 TICK = 1 / 10
 rooms = {}
 next_id = 1
@@ -51,6 +52,7 @@ class Player:
         self.team = 0
         self.tag = 0       # number of the printed / displayed tag this player wears (1-12)
         self.sh = False    # barrier raised
+        self.look = None   # outfit colour signature from the lobby scan (list of SIG_LEN floats)
         self.reset()
 
     def reset(self):
@@ -100,7 +102,7 @@ def bcast(room, msg, skip=None):
 
 
 def roster(room):
-    return [{'id': p.id, 'name': p.name, 'team': p.team, 'tag': p.tag} for p in room.players.values()]
+    return [{'id': p.id, 'name': p.name, 'team': p.team, 'tag': p.tag, 'look': p.look} for p in room.players.values()]
 
 
 def lobby_msg(room):
@@ -154,14 +156,17 @@ def add_points(room, team, pts):
         end(room, team)
 
 
-def on_tag_hit(room, a, msg):
-    """The shooter's camera read an enemy's tag on the person under the crosshair."""
+def on_player_hit(room, a, msg):
+    """The shooter's camera identified an enemy under the crosshair, by their tag or by their outfit."""
     try:
-        tag = int(msg.get('tag'))
         dmg = max(0.0, min(float(msg.get('d', 0)), MAX_DAMAGE))
+        if 'tag' in msg:
+            tag = int(msg.get('tag'))
+            v = next((q for q in room.players.values() if q.tag == tag), None)
+        else:
+            v = room.players.get(int(msg.get('id')))
     except (TypeError, ValueError):
         return
-    v = next((q for q in room.players.values() if q.tag == tag), None)
     if not v or v is a or v.dead or v.team == a.team:
         return
     if v.sh:
@@ -252,9 +257,18 @@ def on_msg(p, msg):
         return
     if t == 's':
         p.sh = bool(msg.get('sh'))
-    elif t == 'taghit':
+    elif t in ('taghit', 'hit'):
         if r.phase == 'play' and not p.dead:
-            on_tag_hit(r, p, msg)
+            on_player_hit(r, p, msg)
+    elif t == 'look':
+        try:
+            target = r.players.get(int(msg.get('id')))
+            sig = [round(min(1.0, max(0.0, float(x))), 3) for x in msg.get('sig')]
+        except (TypeError, ValueError):
+            return
+        if target and len(sig) == SIG_LEN:
+            target.look = sig
+            bcast(r, lobby_msg(r))
     elif t == 'bodyhit':
         if r.phase == 'play' and not p.dead:
             on_body_hit(r, p)

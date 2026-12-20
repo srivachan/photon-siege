@@ -94,6 +94,13 @@
   .row2{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;align-items:center;margin:8px 0}
   #mpStatus{color:#ff8aa5;margin:10px 0 0;min-height:1em}
   #mpDet{font-size:12px;opacity:.8;margin:4px 0}
+  .pl{display:flex;align-items:center;gap:6px}
+  .pl .nm{flex:1;overflow:hidden;text-overflow:ellipsis}
+  .scanb{pointer-events:auto;font:700 11px ui-monospace,monospace;letter-spacing:.06em;padding:6px 8px;min-height:32px;border-radius:4px;border:1px solid #ffd23d;background:transparent;color:#ffd23d;cursor:pointer;flex:none}
+  .scanb.ok{border-color:#3dff9a;color:#3dff9a}
+  #mpLookWarn{font-size:12px;line-height:1.5;color:#ffd23d;margin:0 auto 6px;max-width:480px}
+  #mpscan{background:none;align-items:flex-end}
+  #mpscan .card{background:rgba(3,8,20,.78);padding:12px 14px;border-radius:8px;border:1px solid rgba(255,210,61,.4)}
   .info{font-size:12px;line-height:1.6;opacity:.85;margin:4px auto 8px;max-width:480px}
   #tagView,#tagSheet{position:fixed;inset:0;z-index:20;background:#fff;color:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:auto;padding:16px;overflow:auto}
   #tagView svg{width:min(88vw,70vh);height:auto}
@@ -161,7 +168,7 @@
       <b>FIRE</b> shoot &nbsp; <b>AIM</b> zoom 2× &nbsp; <b>RELOAD</b> new magazine<br>
       <b>SHIELD</b> hold to block (can't shoot while raised)<br>
       <b>Solo:</b> drones fly around your room. Turn your body to aim. Shoot their orbs, grab green repair cells.<br>
-      <b>Team battle:</b> Red vs Blue, up to 6 per team. Hide, hunt the other team and shoot them through the screen.
+      <b>Team battle:</b> Red vs Blue, up to 6 per team. Everyone's outfit is scanned in the lobby, so the camera marks each person red or blue. Hide, hunt and shoot.
     </div>
     <div class="help hidden" id="helpDesk">
       Your webcam shows your surroundings. Best played on phones.<br>
@@ -209,6 +216,7 @@
       <div class="sub" id="mpShare"></div>
       <div class="info" id="mpRules"></div>
       <div id="mpPlayers"></div>
+      <div id="mpLookWarn"></div>
       <div class="row2">
         <button class="btn alt" id="mpTeamBtn">SWITCH TEAM</button>
         <span>TAG</span><select class="fld" id="mpTagSel" aria-label="Your tag number"></select>
@@ -221,6 +229,15 @@
     </div>
     <div class="sub" id="mpStatus"></div>
     <button class="btn alt" id="mpBack">BACK</button>
+  </div>
+</div>
+
+<div class="screen hidden" id="mpscan">
+  <div class="card">
+    <div class="big" id="scanTitle"></div>
+    <div class="sub" id="scanMsg" style="margin:6px 0 8px"></div>
+    <div class="bar"><b id="scanBar" style="width:0;background:#ffd23d"></b></div>
+    <button class="btn alt" id="scanCancel">CANCEL</button>
   </div>
 </div>
 
@@ -948,8 +965,8 @@ function drawHud() {
 /* ---------------- screens ---------------- */
 function setState(s) {
   state = s;
-  for (const id of ['menu', 'shop', 'pause', 'over', 'mplobby', 'mpend']) $(id).classList.add('hidden');
-  const show = { menu: 'menu', shop: 'shop', paused: 'pause', over: 'over', mplobby: 'mplobby' }[s];
+  for (const id of ['menu', 'shop', 'pause', 'over', 'mplobby', 'mpend', 'mpscan']) $(id).classList.add('hidden');
+  const show = { menu: 'menu', shop: 'shop', paused: 'pause', over: 'over', mplobby: 'mplobby', scan: 'mpscan' }[s];
   if (show) $(show).classList.remove('hidden');
   $('ui').classList.toggle('hidden', !(s === 'playing' || s === 'mp' || s === 'paused' || s === 'shop' || s === 'over'));
   $('touch').classList.toggle('hidden', !(isTouch && (s === 'playing' || s === 'mp')));
@@ -958,7 +975,7 @@ function setState(s) {
   $('bossw').classList.add('hidden');
   $('feed').classList.toggle('hidden', s !== 'mp');
   $('deadMsg').classList.add('hidden'); $('board').classList.add('hidden');
-  if (s !== 'playing' && s !== 'mp') { input.shield = input.aim = false; input.fireQueued = false; $('tAim').classList.remove('on'); if (document.pointerLockElement) document.exitPointerLock(); }
+  if (s !== 'playing' && s !== 'mp') { zoom = 1; $('cam').style.transform = ''; input.shield = input.aim = false; input.fireQueued = false; $('tAim').classList.remove('on'); if (document.pointerLockElement) document.exitPointerLock(); }
   else if (s === 'playing' && !isTouch) lockPointer();
 }
 function setPause(on) {
@@ -1031,7 +1048,7 @@ function mpSend(o) { if (mp.ws && mp.ws.readyState === 1) mp.ws.send(JSON.string
 function mpStatus(t) { $('mpStatus').textContent = t || ''; }
 
 /* body detection (TensorFlow.js COCO-SSD), loaded when a player joins a team room */
-const det = { model: null, p: null, persons: [], t: 0, running: false, msg: '' };
+const det = { model: null, p: null, persons: [], people: [], t: 0, running: false, msg: '' };
 function setDet(t) { det.msg = t; $('mpDet').textContent = t; }
 function loadScript(src) {
   return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('Could not load ' + src)); document.head.appendChild(s); });
@@ -1064,6 +1081,7 @@ async function detectLoop() {
       try {
         const preds = await det.model.detect(v, 6, 0.45);
         det.persons = preds.filter(p => p.class === 'person').map(p => p.bbox);
+        det.people = identify(det.persons);
         det.t = performance.now();
       } catch {}
     }
@@ -1071,6 +1089,156 @@ async function detectLoop() {
   }
   det.running = false;
 }
+
+/* outfit recognition: a colour signature of each player's top and bottom, taken in the lobby scan */
+const SIG_BINS = 28, SIG_LEN = 56, SCAN_SAMPLES = 14, MATCH_MIN = 0.68, MATCH_GAP = 0.04;
+const sigCanvas = document.createElement('canvas'), sigCtx = sigCanvas.getContext('2d', { willReadFrequently: true });
+function grabFrame() {
+  const v = $('cam'); if (!v.videoWidth) return null;
+  const w = 320, h = Math.round(320 * v.videoHeight / v.videoWidth);
+  sigCanvas.width = w; sigCanvas.height = h; sigCtx.drawImage(v, 0, 0, w, h);
+  const d = sigCtx.getImageData(0, 0, w, h).data;
+  // grey-world white balance, so warm and cool room lights shift colours less
+  let r = 0, g = 0, b = 0, n = 0;
+  for (let i = 0; i < d.length; i += 32) { r += d[i]; g += d[i + 1]; b += d[i + 2]; n++; }
+  r = r / n || 1; g = g / n || 1; b = b / n || 1;
+  const m = (r + g + b) / 3;
+  return { d, w, h, k: w / v.videoWidth, gr: m / r, gg: m / g, gb: m / b };
+}
+function regionHist(f, x0, y0, x1, y1, out, off) {
+  const X0 = Math.max(0, Math.floor(x0 * f.k)), X1 = Math.min(f.w, Math.ceil(x1 * f.k));
+  const Y0 = Math.max(0, Math.floor(y0 * f.k)), Y1 = Math.min(f.h, Math.ceil(y1 * f.k));
+  let cnt = 0;
+  for (let y = Y0; y < Y1; y += 2) for (let x = X0; x < X1; x += 2) {
+    const i = (y * f.w + x) * 4;
+    const r = Math.min(1, f.d[i] * f.gr / 255), g = Math.min(1, f.d[i + 1] * f.gg / 255), b = Math.min(1, f.d[i + 2] * f.gb / 255);
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), v = mx, sat = mx ? (mx - mn) / mx : 0;
+    if (sat < 0.22 || v < 0.16) { out[off + (v < 0.22 ? 0 : v < 0.45 ? 1 : v < 0.7 ? 2 : 3)] += 1; }
+    else {
+      let hh = mx === r ? (g - b) / (mx - mn) : mx === g ? 2 + (b - r) / (mx - mn) : 4 + (r - g) / (mx - mn);
+      hh = ((hh * 60) + 360) % 360 / 30 - 0.5;            // 12 hue bins, soft-split between neighbours
+      const lo = Math.floor(hh), fr = hh - lo, vb = v < 0.55 ? 0 : 1;
+      out[off + 4 + ((lo + 12) % 12) * 2 + vb] += 1 - fr;
+      out[off + 4 + ((lo + 13) % 12) * 2 + vb] += fr;
+    }
+    cnt++;
+  }
+  if (cnt < 12) { for (let j = 0; j < SIG_BINS; j++) out[off + j] = 0; return; }   // region out of frame: leave empty
+  for (let j = 0; j < SIG_BINS; j++) out[off + j] /= cnt;
+}
+function outfitSig(f, [x, y, w, h]) {
+  const out = new Float32Array(SIG_LEN);
+  regionHist(f, x + w * 0.3, y + h * 0.2, x + w * 0.7, y + h * 0.48, out, 0);       // top
+  regionHist(f, x + w * 0.32, y + h * 0.58, x + w * 0.68, y + h * 0.9, out, SIG_BINS); // bottom
+  return out;
+}
+function regionSim(a, b, off) {
+  let sa = 0, sb = 0, bc = 0;
+  for (let j = 0; j < SIG_BINS; j++) { sa += a[off + j]; sb += b[off + j]; bc += Math.sqrt(a[off + j] * b[off + j]); }
+  return sa < 0.5 || sb < 0.5 ? null : bc;
+}
+function sigSim(a, b) {
+  const t = regionSim(a, b, 0), l = regionSim(a, b, SIG_BINS);
+  if (t == null && l == null) return 0;
+  if (t == null) return l; if (l == null) return t;
+  return 0.6 * t + 0.4 * l;
+}
+function averageSig(list) {
+  const out = new Float32Array(SIG_LEN);
+  for (const sgn of list) for (let j = 0; j < SIG_LEN; j++) out[j] += sgn[j];
+  for (const off of [0, SIG_BINS]) {
+    let sum = 0; for (let j = 0; j < SIG_BINS; j++) sum += out[off + j];
+    for (let j = 0; j < SIG_BINS; j++) out[off + j] = sum ? out[off + j] / sum : 0;
+  }
+  return out;
+}
+const iou = (a, b) => {
+  const x0 = Math.max(a[0], b[0]), y0 = Math.max(a[1], b[1]), x1 = Math.min(a[0] + a[2], b[0] + b[2]), y1 = Math.min(a[1] + a[3], b[1] + b[3]);
+  const i = Math.max(0, x1 - x0) * Math.max(0, y1 - y0);
+  return i / (a[2] * a[3] + b[2] * b[3] - i || 1);
+};
+/* people seen in recent frames are followed by overlap, and their match scores are smoothed over time */
+const tracks = [];
+function identify(persons) {
+  const f = grabFrame(), now = performance.now();
+  const looks = mp.roster.filter(p => p.look && p.id !== mp.id);
+  const out = [];
+  for (const b of persons) {
+    let tr = null, best = 0.3;
+    for (const t of tracks) { const o = iou(t.box, b); if (o > best) { best = o; tr = t; } }
+    if (!tr) { tr = { ema: new Map() }; tracks.push(tr); }
+    tr.box = b; tr.seen = now;
+    if (f) {
+      const sg = outfitSig(f, b);
+      for (const p of looks) { const sc = sigSim(sg, p.look), o = tr.ema.get(p.id); tr.ema.set(p.id, o == null ? sc : o * 0.6 + sc * 0.4); }
+    }
+    let bi = null, bs = 0, si = null, ss = 0;
+    for (const [id, sc] of tr.ema) { if (sc > bs) { si = bi; ss = bs; bi = id; bs = sc; } else if (sc > ss) { si = id; ss = sc; } }
+    const p1 = mp.roster.find(p => p.id === bi), p2 = mp.roster.find(p => p.id === si);
+    // a close runner-up only matters when it is on the other team
+    const sure = p1 && bs >= MATCH_MIN && (!p2 || p2.team === p1.team || bs - ss >= MATCH_GAP);
+    out.push({ bbox: b, box: bboxToBox(b), who: sure ? p1 : null });
+  }
+  for (let i = tracks.length - 1; i >= 0; i--) if (now - tracks[i].seen > 1000) tracks.splice(i, 1);
+  return out;
+}
+
+/* lobby scan: point a phone at a player for a moment to save their outfit */
+const scanS = { target: 0, samples: [], box: null, running: false };
+const setScanMsg = t => { $('scanMsg').textContent = t; };
+function backToLobby(msg) { setState('mplobby'); renderLobby(); mpStatus(msg || ''); }
+async function startScan(id) {
+  const p = mp.roster.find(q => q.id === id); if (!p) return;
+  scanS.target = id; scanS.samples = []; scanS.box = null;
+  setState('scan');
+  $('scanTitle').textContent = 'SCAN ' + p.name.toUpperCase() + (id === mp.id ? ' (YOU)' : '');
+  $('scanBar').style.width = '0';
+  setScanMsg('Starting the camera…');
+  if (!await startCamera()) { backToLobby(cameraHelp()); return; }
+  if (!det.model) { setScanMsg('Loading body detection…'); if (!await loadDetector()) { backToLobby('Body detection could not load, so outfits cannot be scanned.'); return; } }
+  if (state !== 'scan') return;
+  setScanMsg(id === mp.id ? 'Hand your phone to someone and stand 2–3 metres away, whole body in view.' : `Point the camera at ${p.name}: whole body in view, 2–3 metres away.`);
+  if (scanS.running) return;
+  scanS.running = true;
+  while (state === 'scan') {
+    const v = $('cam');
+    if (v.videoWidth) {
+      try {
+        const persons = (await det.model.detect(v, 6, 0.5)).filter(q => q.class === 'person').map(q => q.bbox).sort((a, c) => c[2] * c[3] - a[2] * a[3]);
+        if (state !== 'scan') break;
+        const b = persons[0] || null, who = mp.roster.find(q => q.id === scanS.target);
+        scanS.box = b;
+        if (!who) { backToLobby(); break; }
+        if (!b) { scanS.samples = []; setScanMsg(`No one in view. Point the camera at ${who.name}.`); }
+        else if (persons[1] && persons[1][2] * persons[1][3] > b[2] * b[3] * 0.4) { scanS.samples = []; setScanMsg('Only one person in view, please.'); }
+        else if (b[3] < v.videoHeight * 0.4) { scanS.samples = []; setScanMsg('Too far away. Step closer.'); }
+        else { scanS.samples.push(outfitSig(grabFrame(), b)); setScanMsg('Hold still…'); }
+        $('scanBar').style.width = (100 * scanS.samples.length / SCAN_SAMPLES) + '%';
+        if (scanS.samples.length >= SCAN_SAMPLES) {
+          mpSend({ t: 'look', id: scanS.target, sig: Array.from(averageSig(scanS.samples), x => +x.toFixed(3)) });
+          sfx('buy'); backToLobby(`${who.name}'s outfit is saved ✓`);
+          break;
+        }
+      } catch (e) { console.error(e); }
+    }
+    await new Promise(r => setTimeout(r, 80));
+  }
+  scanS.running = false;
+}
+function scanHud() {
+  const W = innerWidth, H = innerHeight, v = $('cam');
+  hx.clearRect(0, 0, W, H);
+  if (!scanS.box || !v.videoWidth) return;
+  const { sc, ox, oy } = videoToScreen(), b = scanS.box;
+  brackets(b[0] * sc + ox, b[1] * sc + oy, b[2] * sc, b[3] * sc, '#ffd23d', 3);
+  // the two areas the signature reads
+  hx.strokeStyle = 'rgba(255,210,61,.5)'; hx.lineWidth = 1; hx.setLineDash([4, 4]);
+  hx.strokeRect((b[0] + b[2] * 0.3) * sc + ox, (b[1] + b[3] * 0.2) * sc + oy, b[2] * 0.4 * sc, b[3] * 0.28 * sc);
+  hx.strokeRect((b[0] + b[2] * 0.32) * sc + ox, (b[1] + b[3] * 0.58) * sc + oy, b[2] * 0.36 * sc, b[3] * 0.32 * sc);
+  hx.setLineDash([]);
+}
+$('scanCancel').onclick = () => backToLobby();
+$('mpPlayers').addEventListener('click', e => { const b = e.target.closest('.scanb'); if (b) startScan(+b.dataset.id); });
 
 /* player tags (QR codes) */
 const TAG_PREFIX = 'PHOTON-';
@@ -1116,12 +1284,12 @@ function targetUnderCrosshair() {
   const direct = tags.find(([, e]) => inBox(cx, cy, tagBox(e, 1.6)));
   if (direct) return { tag: direct[0] };
   if (performance.now() - det.t < 450) {
-    const people = det.persons.map(b => bboxToBox(b)).filter(b => inBox(cx, cy, b))
-      .sort((a, b) => (a.x1 - a.x0) * (a.y1 - a.y0) - (b.x1 - b.x0) * (b.y1 - b.y0));
+    const people = det.people.filter(pp => inBox(cx, cy, pp.box))
+      .sort((a, b) => (a.box.x1 - a.box.x0) * (a.box.y1 - a.box.y0) - (b.box.x1 - b.box.x0) * (b.box.y1 - b.box.y0));
     if (people.length) {
-      const body = people[0];
+      const person = people[0], body = person.box;
       const worn = tags.find(([, e]) => { const t = tagBox(e); return inBox(t.cx, t.cy, body); });
-      return worn ? { tag: worn[0], body } : { body };
+      return worn ? { tag: worn[0], body, person } : { body, person, who: person.who };
     }
   }
   return null;
@@ -1135,11 +1303,17 @@ function teamShot() {
     mpSend({ t: 'taghit', tag: t.tag, d: PISTOL.team });
     G.hitMark = 0.14; G.hitKill = false; sfx('hit');
     popup(`#${t.tag} ${o.name} −${PISTOL.team}`, hex(TEAM_COLORS[o.team]));
-  } else {
+  } else if (t.who) {
+    if (t.who.team === mp.team) { popup('ALLY · ' + t.who.name, '#7ff3ff'); return; }
+    mpSend({ t: 'hit', id: t.who.id, d: PISTOL.team });
+    G.hitMark = 0.14; G.hitKill = false; sfx('hit');
+    popup(`${t.who.name} −${PISTOL.team}`, hex(TEAM_COLORS[t.who.team]));
+  } else if (mp.roster.some(p => p.team !== mp.team && !p.look)) {
+    // someone on the other team was never scanned, so an unrecognised person may be them
     mpSend({ t: 'bodyhit' });
     G.hitMark = 0.12; G.hitKill = false; sfx('hit');
     popup('HIT +' + mp.body, '#ffd23d');
-  }
+  } else popup('NOT RECOGNISED · GET A CLEARER VIEW', '#ffffff', 1.1);
 }
 
 /* lobby */
@@ -1187,7 +1361,7 @@ function leaveMp() {
   exitMatch(); stopCamera(); showBest(); setState('menu');
 }
 function exitMatch() {
-  clearWorld(); scan.seen.clear(); det.persons = [];
+  clearWorld(); scan.seen.clear(); det.persons = []; det.people = []; tracks.length = 0;
   mp.dead = true; mp.paused = false; mp.ended = false; $('pause').classList.add('hidden');
 }
 function renderLobby() {
@@ -1195,15 +1369,20 @@ function renderLobby() {
   const link = !servedByServer ? location.origin + location.pathname + '?room=' + mp.room
     : mp.url ? mp.url + '/?room=' + mp.room : `http://${mp.ip}:${mp.port}/?room=${mp.room}`;
   $('mpShare').textContent = (!servedByServer || mp.url ? 'Invite players with this link: ' : 'Players on the same Wi-Fi open: ') + link;
-  $('mpRules').innerHTML = `Hide around the house and hunt the other team through your camera. Put the crosshair on a person and fire: <b>+${mp.body}</b> for your team. If their chest tag is readable, they lose health and a knockout is worth <b>+${mp.ko}</b>. First team to <b>${mp.target}</b> wins. Teammates whose tags are readable are protected.`;
+  $('mpRules').innerHTML = `First, scan everyone's outfit: tap <b>SCAN</b> next to a player and point a phone at them. In the match the camera marks people <b style="color:${hex(TEAM_COLORS[0])}">red</b> or <b style="color:${hex(TEAM_COLORS[1])}">blue</b> by what they wear. Shooting an enemy takes 25 health; a knockout is worth <b>+${mp.ko}</b>. Shots at teammates are blocked. First team to <b>${mp.target}</b> wins. Tags are optional.`;
   const isHost = mp.host === mp.id;
   const counts = [0, 1].map(t => mp.roster.filter(p => p.team === t).length);
   $('mpPlayers').innerHTML = [0, 1].map(t => {
     const c = hex(TEAM_COLORS[t]);
     const list = mp.roster.filter(p => p.team === t).map(p =>
-      `<div class="pl" style="border-color:${c}"><b>#${p.tag}</b> ${esc(p.name)}${p.id === mp.id ? ' (you)' : ''}${p.id === mp.host ? ' ★' : ''}</div>`).join('');
+      `<div class="pl" style="border-color:${c}"><span class="nm"><b>#${p.tag}</b> ${esc(p.name)}${p.id === mp.id ? ' (you)' : ''}${p.id === mp.host ? ' ★' : ''}</span><button class="scanb${p.look ? ' ok' : ''}" data-id="${p.id}">${p.look ? 'SCANNED ✓' : 'SCAN'}</button></div>`).join('');
     return `<div class="tcol"><h3 style="color:${c}">${TEAM_NAMES[t]} ${counts[t]}/${mp.teamSize}</h3>${list || '<div class="pl" style="opacity:.45;border-color:#445">Empty</div>'}</div>`;
   }).join('');
+  const warn = [], unscanned = mp.roster.filter(p => !p.look).map(p => esc(p.name));
+  for (const a of mp.roster) for (const b of mp.roster) if (a.id < b.id && a.team !== b.team && a.look && b.look && sigSim(a.look, b.look) > 0.86)
+    warn.push(`${esc(a.name)} and ${esc(b.name)} look alike to the camera. One of you change a top and rescan.`);
+  if (unscanned.length) warn.unshift(`Not scanned yet: ${unscanned.join(', ')}. Tap SCAN and point a phone at that player.`);
+  $('mpLookWarn').innerHTML = warn.join('<br>');
   const otherFull = counts[1 - mp.team] >= mp.teamSize;
   $('mpTeamBtn').disabled = otherFull;
   $('mpTeamBtn').textContent = otherFull ? `${TEAM_NAMES[1 - mp.team]} IS FULL` : `JOIN ${TEAM_NAMES[1 - mp.team]}`;
@@ -1220,14 +1399,14 @@ function renderLobby() {
   start.disabled = !ready;
   start.textContent = ready ? 'START MATCH' : 'NEED A PLAYER ON EACH TEAM';
   if (!isHost) mpStatus('Waiting for the host to start the match…');
-  else if (ready) mpStatus('');
+  else if ($('mpStatus').textContent.startsWith('Waiting')) mpStatus('');
 }
 
 function enterMatch() {
   clearWorld();
   G = baseG();
   mp.dead = true; mp.ended = false; mp.paused = false; mp.score = 0; mp.hp = 100;
-  $('feed').innerHTML = ''; scan.seen.clear(); det.persons = [];
+  $('feed').innerHTML = ''; scan.seen.clear(); det.persons = []; det.people = []; tracks.length = 0;
   camera.quaternion.identity(); camera.position.set(0, 0, 0); camera.updateMatrixWorld();
   setState('mp');
   startCamera().then(ok => { if (!ok) note(esc(cameraHelp()), 12); });
@@ -1252,7 +1431,8 @@ function onMp(m) {
       mp.team = (m.players.find(p => p.id === mp.id) || {}).team || 0;
       if (m.phase === 'lobby') {
         if (wasPlaying) exitMatch();
-        if (state !== 'mplobby') openLobbyScreen(); else { $('mpJoin').classList.add('hidden'); $('mpRoom').classList.remove('hidden'); renderLobby(); }
+        if (state === 'scan') { /* stay on the scan screen; the roster is already updated */ }
+        else if (state !== 'mplobby') openLobbyScreen(); else { $('mpJoin').classList.add('hidden'); $('mpRoom').classList.remove('hidden'); renderLobby(); }
         try { history.replaceState(null, '', location.pathname + '?room=' + mp.room); } catch {}
       }
       break;
@@ -1352,9 +1532,12 @@ function mpHud() {
     const { sc, ox, oy } = videoToScreen(), now = performance.now();
     const target = targetUnderCrosshair();
     hx.textAlign = 'center'; hx.font = '700 13px ui-monospace,monospace';
-    if (now - det.t < 600) for (const b of det.persons) {
-      const bx = bboxToBox(b), isT = !!(target && target.body && target.body.x0 === bx.x0 && target.body.y0 === bx.y0);
-      brackets(b[0] * sc + ox, b[1] * sc + oy, b[2] * sc, b[3] * sc, isT ? '#ff3d6e' : 'rgba(255,255,255,.55)', isT ? 3 : 1.5);
+    if (now - det.t < 600) for (const pp of det.people) {
+      const b = pp.bbox, isT = !!(target && target.person === pp), w = pp.who;
+      const color = w ? hex(TEAM_COLORS[w.team]) : 'rgba(255,255,255,.6)';
+      brackets(b[0] * sc + ox, b[1] * sc + oy, b[2] * sc, b[3] * sc, color, isT ? 4 : 2);
+      hx.fillStyle = color;
+      hx.fillText(w ? `${w.name}${w.team === mp.team ? ' · ALLY' : ''}` : '?', (b[0] + b[2] / 2) * sc + ox, b[1] * sc + oy - 8);
     }
     for (const [n, e] of freshTags(400)) {
       const o = tagOwner(n), color = o ? hex(TEAM_COLORS[o.team]) : '#ffffff';
@@ -1407,6 +1590,7 @@ $('mpStart').onclick = () => mpSend({ t: 'start' });
 $('mpTeamBtn').onclick = () => mpSend({ t: 'team' });
 
 /* ---------------- loop ---------------- */
+if (location.hash === '#debug') window.__ps = { det, mp, tracks, sigSim };   // test hook: lets a test supply a stand-in detector
 showBest();
 { const r = new URLSearchParams(location.search).get('room'); if (r && !framed) { $('mpCode').value = r.toUpperCase().slice(0, 6); openLobbyScreen(); } }
 let last = performance.now();
@@ -1414,6 +1598,7 @@ function loop(now) {
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
   if (state === 'playing') { update(dt); drawHud(); }
   else if (state === 'mp') { mpUpdate(dt); mpHud(); }
+  else if (state === 'scan') scanHud();
   else if (state === 'menu' || state === 'mplobby') hx.clearRect(0, 0, innerWidth, innerHeight);
   gun.visible = state === 'playing' || state === 'paused' || state === 'shop' || (state === 'mp' && !mp.dead);
   renderer.render(scene, camera);

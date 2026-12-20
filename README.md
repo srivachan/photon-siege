@@ -15,10 +15,14 @@ The camera and motion aim need HTTPS, so play from the GitHub Pages site or the 
 
 ## How team hits work
 
-- Put the crosshair on a person and fire. The phone detects people with TensorFlow.js (COCO-SSD, loaded in the lobby). A body hit scores **+1** for your team, at most one per second per player.
-- Each player can also wear a numbered QR tag on their chest (**Print all tags** in the lobby, or **Show my tag** on a second screen). When a tag is readable, the hit takes 25 health from that player; at 0 they are knocked out for 5 seconds and your team scores **+3**.
-- A readable teammate's tag blocks the shot, so allies are protected. A person without a readable tag counts as an opponent.
-- First team to **30** wins. Tags read best within about 3 metres in good light.
+1. **Scan outfits in the lobby.** Tap **SCAN** next to a player and point a phone at them (whole body in view, 2–3 metres away) for about a second. Anyone can scan anyone. The scan keeps only a colour summary of their top and bottom, never a photo, and it's gone when the room closes.
+2. **In the match** the phone finds people with TensorFlow.js (COCO-SSD) and compares their clothes to the scans, then marks each person **red** or **blue** with their name.
+3. **Shoot an enemy** to take 25 health. At 0 they are knocked out for 5 seconds and your team scores **+3**. Shots at teammates are blocked.
+4. First team to **30** wins.
+
+Tips: wear clothes that look different from the other team's (two players in plain black can't be told apart, and the lobby warns you about look-alikes). Rescan anyone who changes clothes. Very dark rooms cause mistakes.
+
+If an enemy was never scanned, any person the phone can't recognise counts as a body hit worth **+1**. Numbered QR tags (**Print all tags** / **Show my tag**) are an optional extra: a readable tag always identifies the player.
 
 Play in a cleared space. Walk, don't run, and take care on stairs.
 
