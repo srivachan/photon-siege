@@ -83,7 +83,22 @@
   table.sb td{padding:6px;border-top:1px solid rgba(127,243,255,.12)}
   table.sb td.n,table.sb th.n{text-align:right}
   table.sb tr.me td{color:#ffd23d}
+  .row2{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;align-items:center;margin:8px 0}
+  select.fld{pointer-events:auto;font:inherit;font-size:16px;padding:10px 12px;border-radius:4px;border:1px solid rgba(127,243,255,.5);background:rgba(0,20,40,.8);color:#d8f6ff}
+  #mpRealInfo{font-size:12px;line-height:1.6;opacity:.85;margin:4px auto 8px;max-width:460px}
+  #tagView,#tagSheet{position:fixed;inset:0;z-index:20;background:#fff;color:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:auto;padding:16px;overflow:auto}
+  #tagView svg{width:min(88vw,70vh);height:auto}
+  #tagView .num{font:800 clamp(28px,7vw,56px) ui-monospace,monospace;margin-top:10px;letter-spacing:.1em}
+  #tagView .hint,#tagSheet .hint{font:13px ui-monospace,monospace;opacity:.6;margin-top:8px;text-align:center}
+  #tagSheet{justify-content:flex-start}
+  #tagGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:18px;width:100%;max-width:1000px;margin-top:12px}
+  .tagCard{border:2px dashed #999;padding:12px;text-align:center;font:800 22px ui-monospace,monospace;break-inside:avoid;page-break-inside:avoid}
+  .tagCard svg{width:100%;height:auto;display:block}
+  .tagBtns button{font:700 14px ui-monospace,monospace;padding:10px 18px;margin:4px;border-radius:4px;border:2px solid #000;background:#fff;color:#000;cursor:pointer}
+  @media print{body>*:not(#tagSheet){display:none!important}#tagSheet{position:static;display:block!important}.tagBtns,#tagSheet .hint{display:none!important}.tagCard{border:1px dashed #bbb;margin-bottom:10mm}#tagGrid{grid-template-columns:1fr 1fr}}
 </style>
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js" defer></script>
 <script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js"}}</script>
 </head>
 <body>
@@ -170,6 +185,17 @@
       <div class="code" id="mpRoomCode"></div>
       <div class="sub" id="mpShare"></div>
       <div class="sub" style="margin:6px 0 0">TEAM BATTLE · FIRST TEAM TO 20 TAGS WINS</div>
+      <div class="lbl" style="justify-content:center;margin-top:12px">BATTLEFIELD</div>
+      <div class="seg row2" id="mpFields"><button class="btn alt" data-f="arena">VIRTUAL ARENA</button><button class="btn alt" data-f="real">MY SURROUNDINGS (CAMERA)</button></div>
+      <div id="mpRealBox" class="hidden">
+        <div id="mpRealInfo">Play in your real home through the phone camera. Everyone wears their numbered tag on their chest, printed or shown on a second screen. Aim the crosshair at an opponent's tag and fire. Tags read best within about 3 metres in good light.</div>
+        <div class="row2">
+          <span>YOUR TAG</span><select class="fld" id="mpTagSel"></select>
+          <button class="btn alt" id="mpShowTag">SHOW MY TAG</button>
+          <button class="btn alt" id="mpPrintTags">PRINT ALL TAGS</button>
+        </div>
+        <button class="btn" id="mpCamBtn">ENABLE CAMERA</button>
+      </div>
       <div id="mpPlayers"></div>
       <button class="btn alt" id="mpTeamBtn">SWITCH TEAM</button>
       <button class="btn" id="mpStart">START MATCH</button>
@@ -177,6 +203,13 @@
     <div class="sub" id="mpStatus"></div>
     <button class="btn alt" id="mpBack">BACK</button>
   </div>
+</div>
+
+<div id="tagView" class="hidden"><div id="tagViewQr"></div><div class="num" id="tagViewNum"></div><div class="hint">Wear this on your chest, facing out. Tap anywhere to close.</div></div>
+<div id="tagSheet" class="hidden">
+  <div class="tagBtns"><button id="tagPrint">PRINT</button><button id="tagClose">CLOSE</button></div>
+  <div class="hint">Print these and pin one to each player's chest. Each player picks their tag number in the lobby. Bigger prints read from farther away.</div>
+  <div id="tagGrid"></div>
 </div>
 
 <div class="screen hidden" id="mpend">
@@ -574,7 +607,8 @@ function fire() {
   const end = hit ? hit.point.clone() : ray.ray.at(60, new THREE.Vector3());
   const tip = gunTip().clone();
   tracer(tip, end, w.color, w.splash ? 3 : 1);
-  if (state === 'mp') mpSend({ t: 'shot', a: tip.toArray(), b: end.toArray(), w: G.cur });
+  if (isReal()) { const tg = tagUnderCrosshair(w.splash ? 2.4 : 1.6); if (tg) mpHitTag(tg, w.dmg); }
+  else if (state === 'mp') mpSend({ t: 'shot', a: tip.toArray(), b: end.toArray(), w: G.cur });
   if (hit) {
     const ref = hit.object.userData.ref;
     if (ref && ref.isPlayer) { mpHit(ref, w.dmg * (hit.object.userData.head ? 1.5 : 1), hit.point); }
@@ -671,6 +705,7 @@ function empBlast(p) {
   for (const e of [...enemies]) { const d = e.mesh.position.distanceTo(p); if (d < R + e.T.size) damage(e, dmg * (e.kind === 'boss' ? 0.6 : 1), e.mesh.position); }
   for (const o of [...orbs]) if (o.mesh.position.distanceTo(p) < R * 1.4) killOrb(o, true);
   if (state === 'mp') {
+    if (mp.field === 'real') { for (const tg of visibleTags()) mpHitTag(tg, 60); return; }
     mpSend({ t: 'emp', p: p.toArray() });
     for (const a of mp.avatars.values()) if (a.mesh.visible && a.center().distanceTo(p) < R + 0.4) mpHit(a, 60, a.center());
   }
@@ -881,7 +916,8 @@ const mp = {
   pos: new THREE.Vector3(), hp: 100, dead: true, killer: '', respawnAt: 0, score: 0, teamScore: [0, 0],
   rows: [], feed: [], sendT: 0, paused: false, ip: '', port: 0, ended: false, team: 0, teamSize: 6,
 };
-mp.mode = 'team'; mp.limit = 20;
+mp.mode = 'team'; mp.limit = 20; mp.field = 'arena';
+const isReal = () => state === 'mp' && mp.field === 'real';
 const playerColor = (id, team) => mp.mode === 'team' ? TEAM_COLORS[team] : FFA_COLORS[id % FFA_COLORS.length];
 const nameOf = id => id === mp.id ? 'YOU' : (mp.rows.find(r => r.id === id)?.name || mp.roster.find(r => r.id === id)?.name || 'Player');
 
@@ -920,6 +956,7 @@ function removeAvatar(id) { const a = mp.avatars.get(id); if (a) { scene.remove(
 function clearAvatars() { for (const id of [...mp.avatars.keys()]) removeAvatar(id); }
 
 function mpHittables() {
+  if (mp.field === 'real') return [];
   const list = [...arenaHits];
   for (const a of mp.avatars.values()) if (a.mesh.visible) list.push(a.body.userData.body, a.head.userData.body);
   return list;
@@ -995,11 +1032,12 @@ function mpConnect(attempt = 0) {
 function leaveMp() {
   const ws = mp.ws; mp.ws = null; mp.room = '';
   if (ws) { try { ws.send(JSON.stringify({ t: 'leave' })); } catch {} ws.close(); }
-  exitArena(); showBest(); setState('menu');
+  exitArena(); if (!soloCam) stopCamera(); showBest(); setState('menu');
 }
 
 function exitArena() {
   clearAvatars(); clearWorld(); arena.visible = false; camera.position.set(0, 0, 0);
+  if (!soloCam) { showCamera(false); if (mp.field !== 'real') stopCamera(); } else showCamera(true);
   mp.dead = true; mp.paused = false; mp.ended = false; $('pause').classList.add('hidden');
 }
 
@@ -1014,12 +1052,22 @@ function renderLobby() {
   $('mpPlayers').innerHTML = [0, 1].map(t => {
     const c = hex(TEAM_COLORS[t]);
     const list = mp.roster.filter(p => p.team === t).map(p =>
-      `<div class="pl" style="border-color:${c}">${esc(p.name)}${p.id === mp.id ? ' (you)' : ''}${p.id === mp.host ? ' ★' : ''}</div>`).join('');
+      `<div class="pl" style="border-color:${c}">${mp.field === 'real' ? `<b>#${p.tag}</b> ` : ''}${esc(p.name)}${p.id === mp.id ? ' (you)' : ''}${p.id === mp.host ? ' ★' : ''}</div>`).join('');
     return `<div class="tcol"><h3 style="color:${c}">${TEAM_NAMES[t]} ${counts[t]}/${mp.teamSize}</h3>${list || '<div class="pl" style="opacity:.45;border-color:#445">Empty</div>'}</div>`;
   }).join('');
   const otherFull = counts[1 - mp.team] >= mp.teamSize;
   $('mpTeamBtn').disabled = otherFull;
   $('mpTeamBtn').textContent = otherFull ? `${TEAM_NAMES[1 - mp.team]} TEAM IS FULL` : `SWITCH TO ${TEAM_NAMES[1 - mp.team]}`;
+  for (const b of $('mpFields').querySelectorAll('button')) { b.classList.toggle('on', b.dataset.f === mp.field); b.disabled = !isHost; }
+  $('mpRealBox').classList.toggle('hidden', mp.field !== 'real');
+  if (mp.field === 'real') {
+    const mine = (mp.roster.find(p => p.id === mp.id) || {}).tag || 0;
+    const taken = new Map(mp.roster.filter(p => p.id !== mp.id).map(p => [p.tag, p.name]));
+    $('mpTagSel').innerHTML = Array.from({ length: 12 }, (_, i) => i + 1).map(n =>
+      `<option value="${n}"${n === mine ? ' selected' : ''}${taken.has(n) ? ' disabled' : ''}>#${n}${taken.has(n) ? ' · ' + esc(taken.get(n)) : ''}</option>`).join('');
+    $('mpCamBtn').textContent = camStream ? 'CAMERA READY ✓' : 'ENABLE CAMERA';
+    $('mpCamBtn').disabled = !!camStream;
+  }
   const ready = counts[0] > 0 && counts[1] > 0;
   const start = $('mpStart');
   start.classList.toggle('hidden', !isHost);
@@ -1031,7 +1079,11 @@ function renderLobby() {
 
 function enterMatch() {
   clearWorld(); clearAvatars();
-  arena.visible = true;
+  arena.visible = mp.field !== 'real';
+  if (mp.field === 'real') {
+    showCamera(true); scan.seen.clear();
+    startCamera().then(ok => { if (!ok) banner('CAMERA BLOCKED — ALLOW CAMERA ACCESS'); });
+  }
   G = {
     wave: 0, shards: 0, kills: 0, hp: 100, shield: 100, shieldDelay: 0, regenDelay: 0,
     cur: 0, heat: [0, 0], overheat: [false, false], cd: 0, empCd: 0,
@@ -1042,7 +1094,7 @@ function enterMatch() {
   mp.dead = true; mp.ended = false; mp.paused = false; mp.feed = []; mp.score = 0; mp.hp = 100;
   $('feed').innerHTML = '';
   setState('mp');
-  banner(mp.mode === 'ffa' ? 'FREE-FOR-ALL' : 'TEAM BATTLE');
+  banner(mp.field === 'real' ? 'AIM AT ENEMY TAGS' : 'TEAM BATTLE');
 }
 
 function addFeed(html) {
@@ -1063,7 +1115,7 @@ function onMp(m) {
     case 'error': mpStatus(m.msg); break;
     case 'lobby': {
       const wasPlaying = state === 'mp';
-      mp.room = m.room; mp.host = m.host; mp.mode = m.mode; mp.roster = m.players; mp.ip = m.ip; mp.port = m.port; mp.url = m.url || ''; mp.phase = m.phase; mp.teamSize = m.team_size || 6;
+      mp.room = m.room; mp.host = m.host; mp.mode = m.mode; mp.roster = m.players; mp.ip = m.ip; mp.port = m.port; mp.url = m.url || ''; mp.phase = m.phase; mp.teamSize = m.team_size || 6; mp.field = m.field || 'arena';
       mp.team = (m.players.find(p => p.id === mp.id) || {}).team || 0;
       if (m.phase === 'lobby') {
         if (wasPlaying) exitArena();
@@ -1073,15 +1125,16 @@ function onMp(m) {
       break;
     }
     case 'start':
-      mp.mode = m.mode; mp.limit = m.limit; mp.roster = m.players; mp.phase = 'play';
+      mp.mode = m.mode; mp.limit = m.limit; mp.roster = m.players; mp.phase = 'play'; mp.field = m.field || 'arena';
       mp.team = (m.players.find(p => p.id === mp.id) || {}).team || 0;
       if (state !== 'mp') enterMatch();
       break;
     case 'spawn':
       if (m.id === mp.id) {
-        mp.pos.set(m.p[0], 0, m.p[2]); mp.dead = false; mp.hp = 100; G.shield = maxShield();
+        if (mp.field !== 'real') mp.pos.set(m.p[0], 0, m.p[2]);
+        mp.dead = false; mp.hp = 100; G.shield = maxShield();
         G.heat = [0, 0]; G.overheat = [false, false];
-        if (gyroOn) yawOffset = 0; yaw = Math.atan2(m.p[0], m.p[2]); pitch = 0;
+        if (mp.field !== 'real') { if (gyroOn) yawOffset = 0; yaw = Math.atan2(m.p[0], m.p[2]); pitch = 0; }
         $('deadMsg').classList.add('hidden');
       } else {
         const a = mp.avatars.get(m.id);
@@ -1097,6 +1150,7 @@ function onMp(m) {
         if (r.id === mp.id) { mp.hp = r.hp; mp.score = r.score; mp.team = r.team; continue; }
         let a = mp.avatars.get(r.id);
         if (a && a.team !== r.team && mp.mode === 'team') { removeAvatar(r.id); a = null; }
+        if (mp.field === 'real') continue;
         if (!a) { a = makeAvatar(r.id, r.name, r.team); a.mesh.position.set(...r.p); }
         a.target.set(...r.p); a.yaw = r.yaw; a.shield.visible = !!r.sh; a.mesh.visible = !r.dead;
       }
@@ -1169,7 +1223,8 @@ function showEnd(m) {
 
 function mpUpdate(dt) {
   const active = !mp.paused && !mp.dead && !mp.ended;
-  if (active) {
+  if (mp.field === 'real') scanTick(dt);
+  if (active && mp.field !== 'real') {
     const fwd = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0) - joy.y;
     const side = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0) + joy.x;
     let L = Math.hypot(fwd, side);
@@ -1208,6 +1263,7 @@ function mpHud() {
   const W = innerWidth, H = innerHeight;
   hx.clearRect(0, 0, W, H);
   drawOverlays(W, H, new THREE.Vector3());
+  if (mp.field === 'real') drawTagLocks(W, H);
   if (joy.id !== null) {
     hx.strokeStyle = 'rgba(127,243,255,.5)'; hx.lineWidth = 2;
     hx.beginPath(); hx.arc(joy.ox, joy.oy, 55, 0, 7); hx.stroke();
@@ -1233,6 +1289,102 @@ function mpHud() {
   $('vign').style.opacity = Math.min(1, G.hurt * 2 + (!mp.dead && mp.hp < 30 ? 0.35 + 0.15 * Math.sin(performance.now() / 150) : 0) + (mp.dead && !mp.ended ? 0.6 : 0));
   $('shv').style.opacity = (!mp.dead && input.shield && G.shield > 0) ? (G.block > 0 ? 1 : 0.6) : 0;
 }
+
+/* ---- real-world mode: reading player tags from the camera ---- */
+const TAG_PREFIX = 'PHOTON-';
+const scan = { canvas: document.createElement('canvas'), ctx: null, seen: new Map(), t: 0 };
+scan.ctx = scan.canvas.getContext('2d', { willReadFrequently: true });
+const tagOwner = n => mp.roster.find(p => p.tag === n) || mp.rows.find(p => p.tag === n);
+function scanTick(dt) {
+  if ((scan.t -= dt) > 0) return;
+  scan.t = 0.09;
+  const v = $('cam');
+  if (!v.videoWidth || !window.jsQR) return;
+  const vw = v.videoWidth, vh = v.videoHeight;
+  // scan two windows around the crosshair: a tight one (far tags) and a wide one (near tags)
+  scan.flip = !scan.flip;
+  const side = Math.min(vw, vh) * (scan.flip ? 0.45 : 0.9);
+  const sx = (vw - side) / 2, sy = (vh - side) / 2, S = Math.round(Math.min(640, side));
+  scan.canvas.width = scan.canvas.height = S;
+  scan.ctx.drawImage(v, sx, sy, side, side, 0, 0, S, S);
+  const code = jsQR(scan.ctx.getImageData(0, 0, S, S).data, S, S, { inversionAttempts: 'dontInvert' });
+  if (!code || !code.data.startsWith(TAG_PREFIX)) return;
+  const n = parseInt(code.data.slice(TAG_PREFIX.length), 10);
+  if (!(n >= 1 && n <= 12)) return;
+  const k = side / S, L = code.location;
+  const pts = [L.topLeftCorner, L.topRightCorner, L.bottomRightCorner, L.bottomLeftCorner].map(q => [sx + q.x * k, sy + q.y * k]);
+  scan.seen.set(n, { pts, t: performance.now() });
+}
+function tagBox(e, grow) {
+  const xs = e.pts.map(q => q[0]), ys = e.pts.map(q => q[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, hw = (x1 - x0) / 2 * grow, hh = (y1 - y0) / 2 * grow;
+  return { x0: cx - hw, x1: cx + hw, y0: cy - hh, y1: cy + hh };
+}
+function visibleTags() {
+  const now = performance.now(), out = [];
+  for (const [n, e] of scan.seen) if (now - e.t < 400) out.push(n);
+  return out;
+}
+function isEnemyTag(n) { const o = tagOwner(n); return o && o.id !== mp.id && o.team !== mp.team; }
+function tagUnderCrosshair(grow) {
+  const v = $('cam'), cx = v.videoWidth / 2, cy = v.videoHeight / 2, now = performance.now();
+  for (const [n, e] of scan.seen) {
+    if (now - e.t > 350 || !isEnemyTag(n)) continue;
+    const b = tagBox(e, grow);
+    if (cx >= b.x0 && cx <= b.x1 && cy >= b.y0 && cy <= b.y1) return n;
+  }
+  return 0;
+}
+function mpHitTag(n, dmg) {
+  if (!isEnemyTag(n)) return;
+  mpSend({ t: 'hit', tag: n, d: dmg });
+  G.hitMark = 0.12; G.hitKill = false; sfx('hit');
+}
+function drawTagLocks(W, H) {
+  const v = $('cam');
+  if (!v.videoWidth) return;
+  const sc = Math.max(W / v.videoWidth, H / v.videoHeight), ox = (W - v.videoWidth * sc) / 2, oy = (H - v.videoHeight * sc) / 2;
+  const now = performance.now(), under = tagUnderCrosshair(WEAPONS[G.cur].splash ? 2.4 : 1.6);
+  hx.textAlign = 'center'; hx.font = '700 14px ui-monospace,monospace';
+  for (const [n, e] of scan.seen) {
+    const age = now - e.t; if (age > 400) continue;
+    const o = tagOwner(n), color = o ? hex(TEAM_COLORS[o.team]) : '#ffffff';
+    const b = tagBox(e, 1.25);
+    const x = b.x0 * sc + ox, y = b.y0 * sc + oy, w = (b.x1 - b.x0) * sc, h = (b.y1 - b.y0) * sc;
+    hx.globalAlpha = 1 - age / 400;
+    hx.strokeStyle = color; hx.lineWidth = n === under ? 5 : 3; hx.shadowColor = color; hx.shadowBlur = 12;
+    const c = Math.min(w, h) * 0.25;
+    hx.beginPath();
+    for (const [px, py, dx, dy] of [[x, y, 1, 1], [x + w, y, -1, 1], [x, y + h, 1, -1], [x + w, y + h, -1, -1]]) { hx.moveTo(px + dx * c, py); hx.lineTo(px, py); hx.lineTo(px, py + dy * c); }
+    hx.stroke(); hx.shadowBlur = 0;
+    hx.fillStyle = color;
+    hx.fillText(`#${n} ${o ? (o.id === mp.id ? 'YOU' : o.name) : ''}${o && o.team === mp.team && o.id !== mp.id ? ' · ALLY' : ''}`, x + w / 2, y - 8);
+  }
+  hx.globalAlpha = 1;
+  if (!camStream) { hx.fillStyle = '#ff8aa5'; hx.font = '700 16px ui-monospace,monospace'; hx.fillText('Camera is off. Allow camera access to play.', W / 2, H * 0.82); }
+}
+function tagSvg(n) {
+  if (!window.qrcode) return '<p>Loading…</p>';
+  const q = qrcode(1, 'M'); q.addData(TAG_PREFIX + n); q.make();
+  return q.createSvgTag({ cellSize: 10, margin: 3, scalable: true });
+}
+function showTag(n) {
+  $('tagViewQr').innerHTML = tagSvg(n); $('tagViewNum').textContent = 'TAG #' + n;
+  $('tagView').classList.remove('hidden');
+  try { document.documentElement.requestFullscreen?.().catch(() => {}); } catch {}
+}
+$('tagView').onclick = () => { $('tagView').classList.add('hidden'); try { if (document.fullscreenElement) document.exitFullscreen(); } catch {} };
+$('mpShowTag').onclick = () => showTag((mp.roster.find(p => p.id === mp.id) || {}).tag || 1);
+$('mpPrintTags').onclick = () => {
+  $('tagGrid').innerHTML = Array.from({ length: 12 }, (_, i) => `<div class="tagCard">${tagSvg(i + 1)}TAG #${i + 1}</div>`).join('');
+  $('tagSheet').classList.remove('hidden');
+};
+$('tagPrint').onclick = () => { try { window.print(); } catch {} };
+$('tagClose').onclick = () => $('tagSheet').classList.add('hidden');
+$('mpTagSel').onchange = e => mpSend({ t: 'tag', tag: +e.target.value });
+$('mpCamBtn').onclick = async () => { const ok = await startCamera(); if (!ok) mpStatus('Camera access was blocked. Allow the camera for this site in your browser settings.'); renderLobby(); };
+for (const b of $('mpFields').querySelectorAll('button')) b.onclick = () => mpSend({ t: 'field', field: b.dataset.f });
 
 $('mpBtn').onclick = () => openLobbyScreen();
 $('mpGo').onclick = () => mpConnect();
@@ -1396,19 +1548,24 @@ const framed = (() => { try { return window.self !== window.top; } catch { retur
 if (framed) { $('camBtn').classList.add('hidden'); }
 if (isTouch) { $('helpDesk').classList.add('hidden'); $('helpTouch').classList.remove('hidden'); if (!framed) $('gyroBtn').classList.remove('hidden'); }
 
-let camStream = null;
-$('camBtn').onclick = async () => {
-  if (camStream) {
-    camStream.getTracks().forEach(t => t.stop()); camStream = null;
-    $('cam').style.display = 'none'; backdrop.visible = true; scene.background = BG; scene.fog = FOG;
-    $('camBtn').textContent = 'CAMERA BACKDROP: OFF'; return;
-  }
+let camStream = null, soloCam = false;
+async function startCamera() {
+  if (camStream) return true;
   try {
-    camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
-    $('cam').srcObject = camStream; $('cam').style.display = 'block';
-    backdrop.visible = false; scene.background = null; scene.fog = null;
-    $('camBtn').textContent = 'CAMERA BACKDROP: ON';
-  } catch (err) { $('camBtn').textContent = 'CAMERA UNAVAILABLE'; }
+    camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
+    $('cam').srcObject = camStream; $('cam').play?.().catch(() => {});
+    return true;
+  } catch { return false; }
+}
+function stopCamera() { if (camStream) { camStream.getTracks().forEach(t => t.stop()); camStream = null; } }
+function showCamera(on) {
+  $('cam').style.display = on ? 'block' : 'none';
+  backdrop.visible = !on; scene.background = on ? null : BG; scene.fog = on ? null : FOG;
+}
+$('camBtn').onclick = async () => {
+  if (soloCam) { soloCam = false; stopCamera(); showCamera(false); $('camBtn').textContent = 'CAMERA BACKDROP: OFF'; return; }
+  if (await startCamera()) { soloCam = true; showCamera(true); $('camBtn').textContent = 'CAMERA BACKDROP: ON'; }
+  else $('camBtn').textContent = 'CAMERA UNAVAILABLE';
 };
 $('gyroBtn').onclick = async () => {
   if (gyroOn) { gyroOn = false; $('gyroBtn').textContent = 'MOTION AIM: OFF'; return; }

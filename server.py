@@ -15,7 +15,8 @@ TEAM_SIZE = 6                      # two teams, Red (0) and Blue (1)
 MAX_PLAYERS = TEAM_SIZE * 2
 LIMIT = {'team': 20}
 TICK = 1 / 15
-RESPAWN = 3.0
+RESPAWN = {'arena': 3.0, 'real': 5.0}   # seconds; longer in the real world so players can move away
+FIELDS = ('arena', 'real')            # virtual neon arena, or the players' real surroundings via camera
 # spawn points (x, z) — kept clear of the cover blocks defined in index.html
 SPAWNS = [(-17, -17), (17, 17), (-17, 17), (17, -17), (0, -17.5), (0, 17.5), (-17.5, 0), (17.5, 0),
           (-9, -17), (9, 17), (-17, 9), (17, -9)]
@@ -44,6 +45,7 @@ class Player:
         self.name = 'Player'
         self.room = None
         self.team = 0
+        self.tag = 0  # number of the printed/displayed tag this player wears (1-12)
         self.p = [0.0, 0.0, 0.0]
         self.yaw = 0.0
         self.pitch = 0.0
@@ -65,6 +67,7 @@ class Room:
         self.players = {}
         self.host = None
         self.mode = 'team'
+        self.field = 'arena'
         self.phase = 'lobby'
         self.team_score = [0, 0]
         self.end_at = 0.0
@@ -92,11 +95,11 @@ def bcast(room, msg, skip=None):
 
 
 def roster(room):
-    return [{'id': p.id, 'name': p.name, 'team': p.team} for p in room.players.values()]
+    return [{'id': p.id, 'name': p.name, 'team': p.team, 'tag': p.tag} for p in room.players.values()]
 
 
 def lobby_msg(room):
-    return {'t': 'lobby', 'room': room.code, 'host': room.host, 'mode': room.mode, 'phase': room.phase,
+    return {'t': 'lobby', 'room': room.code, 'host': room.host, 'mode': room.mode, 'field': room.field, 'phase': room.phase,
             'ip': IP, 'port': PORT, 'url': PUBLIC_URL, 'max': MAX_PLAYERS, 'team_size': TEAM_SIZE, 'players': roster(room)}
 
 
@@ -129,7 +132,7 @@ def spawn(room, p):
 
 
 def start_msg(room):
-    return {'t': 'start', 'mode': room.mode, 'limit': LIMIT[room.mode], 'players': roster(room)}
+    return {'t': 'start', 'mode': room.mode, 'field': room.field, 'limit': LIMIT[room.mode], 'players': roster(room)}
 
 
 def start(room):
@@ -164,7 +167,10 @@ def vec3(v):
 def on_hit(room, a, msg):
     if room.phase != 'play' or a.dead:
         return
-    v = room.players.get(msg.get('v'))
+    if msg.get('tag') is not None:  # real-world hit: resolve the tag the camera read
+        v = next((q for q in room.players.values() if q.tag and q.tag == msg.get('tag')), None)
+    else:
+        v = room.players.get(msg.get('v'))
     if not v or v is a or v.dead:
         return
     if room.mode == 'team' and v.team == a.team:
@@ -181,7 +187,7 @@ def on_hit(room, a, msg):
     if v.hp <= 0:
         v.dead = True
         v.deaths += 1
-        v.respawn = time.time() + RESPAWN
+        v.respawn = time.time() + RESPAWN[room.field]
         a.score += 1
         if room.mode == 'team':
             room.team_score[a.team] += 1
@@ -211,6 +217,8 @@ def join(p, msg):
         return
     p.reset()
     p.team = smaller_team(r)
+    used = {q.tag for q in r.players.values()}
+    p.tag = next(n for n in range(1, MAX_PLAYERS + 1) if n not in used)
     r.players[p.id] = p
     p.room = r
     if r.host is None:
@@ -268,6 +276,21 @@ def on_msg(p, msg):
             send(p, {'t': 'error', 'msg': '%s team is full (%d players max)' % (('Red', 'Blue')[other], TEAM_SIZE)})
             return
         p.team = other
+        bcast(r, lobby_msg(r))
+    elif t == 'field' and p.id == r.host and r.phase == 'lobby' and msg.get('field') in FIELDS:
+        r.field = msg['field']
+        bcast(r, lobby_msg(r))
+    elif t == 'tag' and r.phase == 'lobby':
+        try:
+            n = int(msg.get('tag'))
+        except (TypeError, ValueError):
+            return
+        if not 1 <= n <= MAX_PLAYERS:
+            return
+        if any(q.tag == n for q in r.players.values() if q is not p):
+            send(p, {'t': 'error', 'msg': 'Tag %d is already taken' % n})
+            return
+        p.tag = n
         bcast(r, lobby_msg(r))
     elif t == 'start' and p.id == r.host and r.phase == 'lobby' and 0 not in team_counts(r):
         start(r)
