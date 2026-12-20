@@ -1216,7 +1216,14 @@ async function startScan(id) {
         $('scanBar').style.width = (100 * scanS.samples.length / SCAN_SAMPLES) + '%';
         if (scanS.samples.length >= SCAN_SAMPLES) {
           mpSend({ t: 'look', id: scanS.target, sig: Array.from(averageSig(scanS.samples), x => +x.toFixed(3)) });
-          sfx('buy'); backToLobby(`${who.name}'s outfit is saved ✓`);
+          sfx('buy'); backToLobby(`Saving ${who.name}'s outfit…`);
+          const tid = scanS.target;
+          setTimeout(() => {
+            if (state !== 'mplobby') return;
+            const p2 = mp.roster.find(q => q.id === tid);
+            mpStatus(p2 && p2.look ? `${p2.name}'s outfit is saved ✓`
+              : 'The game server did not save the scan. It is probably running an old version: redeploy it on Render, then scan again.');
+          }, 3000);
           break;
         }
       } catch (e) { console.error(e); }
