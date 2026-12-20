@@ -6,7 +6,9 @@ Standard library only.  Run:  python3 server.py [port]
 """
 import asyncio, base64, hashlib, json, os, random, socket, struct, sys, time
 
-PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
+PORT = int(sys.argv[1]) if len(sys.argv) > 1 else int(os.environ.get('PORT', 8765))
+# public https address when hosted online (Render sets RENDER_EXTERNAL_URL automatically)
+PUBLIC_URL = (os.environ.get('PUBLIC_URL') or os.environ.get('RENDER_EXTERNAL_URL') or '').rstrip('/')
 ROOT = os.path.dirname(os.path.abspath(__file__))
 GUID = b'258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 TEAM_SIZE = 6                      # two teams, Red (0) and Blue (1)
@@ -95,7 +97,7 @@ def roster(room):
 
 def lobby_msg(room):
     return {'t': 'lobby', 'room': room.code, 'host': room.host, 'mode': room.mode, 'phase': room.phase,
-            'ip': IP, 'port': PORT, 'max': MAX_PLAYERS, 'team_size': TEAM_SIZE, 'players': roster(room)}
+            'ip': IP, 'port': PORT, 'url': PUBLIC_URL, 'max': MAX_PLAYERS, 'team_size': TEAM_SIZE, 'players': roster(room)}
 
 
 def team_counts(room, exclude=None):
@@ -340,6 +342,14 @@ async def handle(reader, writer):
         await ws_loop(reader, writer)
         return
     route = path.split('?')[0]
+    if route == '/health':  # lets the GitHub Pages copy of the game wake a sleeping server
+        writer.write(b'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n'
+                     b'Access-Control-Allow-Origin: *\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nok')
+        try:
+            await writer.drain()
+        finally:
+            writer.close()
+        return
     if method in ('GET', 'HEAD') and route in ('/', '/index.html'):
         with open(os.path.join(ROOT, 'index.html'), 'rb') as f:
             body = f.read()
@@ -381,6 +391,8 @@ async def main():
     print('Photon Siege server running')
     print('  this computer:  http://localhost:%d' % PORT)
     print('  same Wi-Fi:     http://%s:%d' % (IP, PORT))
+    if PUBLIC_URL:
+        print('  online:         %s' % PUBLIC_URL)
     sys.stdout.flush()
     async with server:
         await server.serve_forever()

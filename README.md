@@ -11,6 +11,14 @@ Open the GitHub Pages site, or open `index.html` in any modern browser.
 
 Controls: mouse to aim, left click to fire, right click / Shift for the barrier, Q or the mouse wheel to swap weapons, G for the EMP. On phones, use the on-screen buttons. Motion aim and the camera backdrop need HTTPS.
 
+## Play multiplayer online
+
+The multiplayer server runs on [Render](https://render.com) from `render.yaml` (free plan, HTTPS and WebSockets). Both the server's own address and the GitHub Pages site connect to it. On the free plan the server sleeps after about 15 idle minutes, and the first player to arrive waits up to a minute while it wakes. Rooms live in memory, so a restart clears them.
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/srivachan/photon-siege)
+
+If the service ends up at a different address, update `MP_SERVER` in `index.html`.
+
 ## Play multiplayer (same Wi-Fi)
 
 Multiplayer needs the small game server (Python 3, standard library only):
@@ -21,4 +29,3 @@ python3 server.py
 
 It prints a link such as `http://192.168.x.x:8765`. Everyone on the same network opens it, picks **Multiplayer**, and joins the same room code. The first team to 20 tags wins.
 
-GitHub Pages can't run the server, so multiplayer doesn't work on the Pages site.

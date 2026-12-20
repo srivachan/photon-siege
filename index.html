@@ -160,7 +160,7 @@
   <div class="card">
     <h2>MULTIPLAYER</h2>
     <div id="mpJoin">
-      <div class="sub" style="margin-bottom:8px">RED VS BLUE · UP TO 6 PLAYERS PER TEAM · SAME NETWORK</div>
+      <div class="sub" style="margin-bottom:8px">RED VS BLUE · UP TO 6 PLAYERS PER TEAM · PLAY ONLINE</div>
       <input class="fld" id="mpName" placeholder="Your name" maxlength="14" autocomplete="off">
       <input class="fld" id="mpCode" placeholder="Room code (leave blank for new room)" maxlength="6" autocomplete="off" style="text-transform:uppercase">
       <button class="btn" id="mpGo">CREATE / JOIN</button>
@@ -954,22 +954,36 @@ function openLobbyScreen() {
   if (inRoom) renderLobby();
 }
 
-function mpConnect() {
+// Online game server. Used when the page is not served by the server itself (e.g. the GitHub Pages copy).
+const MP_SERVER = 'https://photon-siege.onrender.com';
+const servedByServer = /^https?:$/.test(location.protocol) && !/\.github\.io$/.test(location.hostname);
+const serverBase = () => servedByServer ? location.origin : MP_SERVER;
+function mpConnect(attempt = 0) {
   const name = $('mpName').value.trim() || 'Player';
   const code = $('mpCode').value.trim().toUpperCase();
   try { localStorage.setItem('ps_name', name); } catch {}
-  if (!/^https?:$/.test(location.protocol) || framed) {
-    mpStatus('Multiplayer needs the Photon Siege server. On the host computer run "python3 server.py" and open the link it prints.');
+  if (framed) {
+    mpStatus('Multiplayer cannot connect from this embedded page. Open ' + MP_SERVER + ' to play online.');
     return;
   }
-  mpStatus('Connecting…');
-  let ws;
-  try { ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws'); }
+  if (mp.ws) return;
+  const base = serverBase();
+  mpStatus(attempt ? `Waking up the online server… this can take up to a minute (${attempt})` : 'Connecting…');
+  if (!servedByServer && attempt === 0) fetch(base + '/health', { mode: 'no-cors', cache: 'no-store' }).catch(() => {});
+  let ws, opened = false;
+  try { ws = new WebSocket(base.replace(/^http/, 'ws') + '/ws'); }
   catch { mpStatus('Could not connect to the game server.'); return; }
   mp.ws = ws;
+  ws.addEventListener('open', () => { opened = true; });
+  ws.addEventListener('close', () => {
+    if (opened || mp.ws !== ws) return;
+    mp.ws = null;
+    if (attempt < 14) setTimeout(() => { if (state === 'mplobby' && !mp.ws) mpConnect(attempt + 1); }, 5000);
+    else mpStatus('Could not reach the game server. Try again in a minute.');
+  });
   ws.onopen = () => { mpStatus(''); mpSend({ t: 'join', name, room: code }); };
   ws.onmessage = e => { try { onMp(JSON.parse(e.data)); } catch (err) { console.error(err); } };
-  ws.onerror = () => mpStatus('Could not reach the game server. Is "python3 server.py" running on the host computer?');
+  ws.onerror = () => {};
   ws.onclose = () => {
     const wasIn = mp.ws === ws && mp.room;
     if (mp.ws === ws) mp.ws = null;
@@ -991,8 +1005,10 @@ function exitArena() {
 
 function renderLobby() {
   $('mpRoomCode').textContent = mp.room;
-  const link = mp.ip ? `http://${mp.ip}:${mp.port}/?room=${mp.room}` : location.origin + '/?room=' + mp.room;
-  $('mpShare').textContent = 'Players on the same Wi-Fi open: ' + link;
+  const online = !servedByServer || !!mp.url;
+  const link = !servedByServer ? location.origin + location.pathname + '?room=' + mp.room
+    : mp.url ? mp.url + '/?room=' + mp.room : `http://${mp.ip}:${mp.port}/?room=${mp.room}`;
+  $('mpShare').textContent = (online ? 'Invite players with this link: ' : 'Players on the same Wi-Fi open: ') + link;
   const isHost = mp.host === mp.id;
   const counts = [0, 1].map(t => mp.roster.filter(p => p.team === t).length);
   $('mpPlayers').innerHTML = [0, 1].map(t => {
@@ -1047,7 +1063,7 @@ function onMp(m) {
     case 'error': mpStatus(m.msg); break;
     case 'lobby': {
       const wasPlaying = state === 'mp';
-      mp.room = m.room; mp.host = m.host; mp.mode = m.mode; mp.roster = m.players; mp.ip = m.ip; mp.port = m.port; mp.phase = m.phase; mp.teamSize = m.team_size || 6;
+      mp.room = m.room; mp.host = m.host; mp.mode = m.mode; mp.roster = m.players; mp.ip = m.ip; mp.port = m.port; mp.url = m.url || ''; mp.phase = m.phase; mp.teamSize = m.team_size || 6;
       mp.team = (m.players.find(p => p.id === mp.id) || {}).team || 0;
       if (m.phase === 'lobby') {
         if (wasPlaying) exitArena();

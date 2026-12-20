@@ -1,0 +1,9 @@
+# Render blueprint: hosts the multiplayer server (and the game page) over HTTPS.
+services:
+  - type: web
+    name: photon-siege
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python3 server.py
+    healthCheckPath: /health
