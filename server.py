@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Photon Siege multiplayer server.
 
-Serves index.html and runs multiplayer rooms over WebSocket on the same port.
+Serves index.html and runs Red vs Blue camera battles over WebSocket on the same port.
+Players fight in their real surroundings; each phone reports two kinds of hit:
+  * body hit - a person was under the crosshair but no tag was readable: +1 for the team
+  * tag hit  - the person's chest tag was read: that player loses health; a knockout is +3
+
 Standard library only.  Run:  python3 server.py [port]
 """
 import asyncio, base64, hashlib, json, os, random, socket, struct, sys, time
@@ -11,15 +15,15 @@ PORT = int(sys.argv[1]) if len(sys.argv) > 1 else int(os.environ.get('PORT', 876
 PUBLIC_URL = (os.environ.get('PUBLIC_URL') or os.environ.get('RENDER_EXTERNAL_URL') or '').rstrip('/')
 ROOT = os.path.dirname(os.path.abspath(__file__))
 GUID = b'258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
-TEAM_SIZE = 6                      # two teams, Red (0) and Blue (1)
-MAX_PLAYERS = TEAM_SIZE * 2
-LIMIT = {'team': 20}
-TICK = 1 / 15
-RESPAWN = {'arena': 3.0, 'real': 5.0}   # seconds; longer in the real world so players can move away
-FIELDS = ('arena', 'real')            # virtual neon arena, or the players' real surroundings via camera
-# spawn points (x, z) — kept clear of the cover blocks defined in index.html
-SPAWNS = [(-17, -17), (17, 17), (-17, 17), (17, -17), (0, -17.5), (0, 17.5), (-17.5, 0), (17.5, 0),
-          (-9, -17), (9, 17), (-17, 9), (17, -9)]
+TEAM_SIZE = 6                 # two teams, Red (0) and Blue (1)
+MAX_PLAYERS = TEAM_SIZE * 2   # also the number of printable tags
+TARGET = 30                   # first team to this many points wins
+BODY_POINTS = 1
+KO_POINTS = 3
+BODY_COOLDOWN = 1.0           # seconds between body-hit points from one shooter
+MAX_DAMAGE = 60               # most damage one tag hit may claim
+RESPAWN = 5.0                 # seconds out after a knockout
+TICK = 1 / 10
 rooms = {}
 next_id = 1
 
@@ -45,20 +49,23 @@ class Player:
         self.name = 'Player'
         self.room = None
         self.team = 0
-        self.tag = 0  # number of the printed/displayed tag this player wears (1-12)
-        self.p = [0.0, 0.0, 0.0]
-        self.yaw = 0.0
-        self.pitch = 0.0
-        self.sh = False
+        self.tag = 0       # number of the printed / displayed tag this player wears (1-12)
+        self.sh = False    # barrier raised
         self.reset()
 
     def reset(self):
         self.hp = 100.0
         self.dead = False
         self.respawn = 0.0
-        self.score = 0
+        self.kos = 0
+        self.hits = 0
         self.deaths = 0
         self.last_hurt = 0.0
+        self.last_body = 0.0
+
+    @property
+    def score(self):
+        return self.kos * KO_POINTS + self.hits * BODY_POINTS
 
 
 class Room:
@@ -66,8 +73,6 @@ class Room:
         self.code = code
         self.players = {}
         self.host = None
-        self.mode = 'team'
-        self.field = 'arena'
         self.phase = 'lobby'
         self.team_score = [0, 0]
         self.end_at = 0.0
@@ -99,8 +104,12 @@ def roster(room):
 
 
 def lobby_msg(room):
-    return {'t': 'lobby', 'room': room.code, 'host': room.host, 'mode': room.mode, 'field': room.field, 'phase': room.phase,
-            'ip': IP, 'port': PORT, 'url': PUBLIC_URL, 'max': MAX_PLAYERS, 'team_size': TEAM_SIZE, 'players': roster(room)}
+    return {'t': 'lobby', 'room': room.code, 'host': room.host, 'phase': room.phase, 'ip': IP, 'port': PORT,
+            'url': PUBLIC_URL, 'team_size': TEAM_SIZE, 'target': TARGET, 'players': roster(room)}
+
+
+def start_msg(room):
+    return {'t': 'start', 'target': TARGET, 'ko': KO_POINTS, 'body': BODY_POINTS, 'players': roster(room)}
 
 
 def team_counts(room, exclude=None):
@@ -111,28 +120,10 @@ def team_counts(room, exclude=None):
     return counts
 
 
-def smaller_team(room, exclude=None):
-    counts = team_counts(room, exclude)
-    return 0 if counts[0] <= counts[1] else 1
-
-
-def spawn(room, p):
-    foes = [q for q in room.players.values()
-            if q is not p and not q.dead and (room.mode == 'ffa' or q.team != p.team)]
-
-    def safety(sp):
-        d = [(sp[0] - q.p[0]) ** 2 + (sp[1] - q.p[2]) ** 2 for q in foes]
-        return (min(d) if d else 0) + random.random() * 40
-
-    sp = max(SPAWNS, key=safety)
+def revive(room, p):
     p.hp = 100.0
     p.dead = False
-    p.p = [float(sp[0]), 0.0, float(sp[1])]
-    bcast(room, {'t': 'spawn', 'id': p.id, 'p': p.p})
-
-
-def start_msg(room):
-    return {'t': 'start', 'mode': room.mode, 'field': room.field, 'limit': LIMIT[room.mode], 'players': roster(room)}
+    bcast(room, {'t': 'spawn', 'id': p.id})
 
 
 def start(room):
@@ -142,61 +133,61 @@ def start(room):
         p.reset()
     bcast(room, start_msg(room))
     for p in room.players.values():
-        spawn(room, p)
+        revive(room, p)
 
 
 def board(room):
-    rows = [{'id': p.id, 'name': p.name, 'team': p.team, 'score': p.score, 'deaths': p.deaths}
-            for p in room.players.values()]
+    rows = [{'id': p.id, 'name': p.name, 'team': p.team, 'tag': p.tag, 'score': p.score, 'kos': p.kos,
+             'hits': p.hits, 'deaths': p.deaths} for p in room.players.values()]
     return sorted(rows, key=lambda r: (-r['score'], r['deaths']))
 
 
 def end(room, winner):
     room.phase = 'end'
-    room.end_at = time.time() + 10
-    bcast(room, {'t': 'end', 'winner': winner, 'mode': room.mode, 'board': board(room), 'teams': room.team_score})
+    room.end_at = time.time() + 12
+    bcast(room, {'t': 'end', 'winner': winner, 'board': board(room), 'teams': room.team_score})
 
 
-def vec3(v):
+def add_points(room, team, pts):
+    room.team_score[team] += pts
+    if room.team_score[team] >= TARGET:
+        end(room, team)
+
+
+def on_tag_hit(room, a, msg):
+    """The shooter's camera read an enemy's tag on the person under the crosshair."""
     try:
-        return [round(float(x), 2) for x in v[:3]]
-    except Exception:
-        return [0.0, 0.0, 0.0]
-
-
-def on_hit(room, a, msg):
-    if room.phase != 'play' or a.dead:
+        tag = int(msg.get('tag'))
+        dmg = max(0.0, min(float(msg.get('d', 0)), MAX_DAMAGE))
+    except (TypeError, ValueError):
         return
-    if msg.get('tag') is not None:  # real-world hit: resolve the tag the camera read
-        v = next((q for q in room.players.values() if q.tag and q.tag == msg.get('tag')), None)
-    else:
-        v = room.players.get(msg.get('v'))
-    if not v or v is a or v.dead:
-        return
-    if room.mode == 'team' and v.team == a.team:
-        return
-    try:
-        dmg = max(0.0, min(float(msg.get('d', 0)), 160.0))
-    except Exception:
+    v = next((q for q in room.players.values() if q.tag == tag), None)
+    if not v or v is a or v.dead or v.team == a.team:
         return
     if v.sh:
         dmg *= 0.25
     v.hp -= dmg
     v.last_hurt = time.time()
-    send(v, {'t': 'hurt', 'hp': v.hp, 'from': a.id, 'd': dmg})
+    send(v, {'t': 'hurt', 'hp': v.hp, 'from': a.id, 'd': round(dmg, 1)})
+    send(a, {'t': 'confirm', 'v': v.id, 'hp': max(0, round(v.hp))})
     if v.hp <= 0:
         v.dead = True
         v.deaths += 1
-        v.respawn = time.time() + RESPAWN[room.field]
-        a.score += 1
-        if room.mode == 'team':
-            room.team_score[a.team] += 1
-        bcast(room, {'t': 'kill', 'k': a.id, 'v': v.id})
-        lim = LIMIT[room.mode]
-        if room.mode == 'ffa' and a.score >= lim:
-            end(room, a.id)
-        elif room.mode == 'team' and room.team_score[a.team] >= lim:
-            end(room, a.team)
+        v.respawn = time.time() + RESPAWN
+        a.kos += 1
+        bcast(room, {'t': 'ko', 'k': a.id, 'v': v.id, 'pts': KO_POINTS})
+        add_points(room, a.team, KO_POINTS)
+
+
+def on_body_hit(room, a):
+    """A person was under the crosshair but no tag could be read: the hit scores for the team."""
+    now = time.time()
+    if now - a.last_body < BODY_COOLDOWN:
+        return
+    a.last_body = now
+    a.hits += 1
+    bcast(room, {'t': 'body', 'k': a.id, 'pts': BODY_POINTS})
+    add_points(room, a.team, BODY_POINTS)
 
 
 def join(p, msg):
@@ -216,7 +207,8 @@ def join(p, msg):
         send(p, {'t': 'error', 'msg': 'Room %s is full: both teams have %d players' % (code, TEAM_SIZE)})
         return
     p.reset()
-    p.team = smaller_team(r)
+    counts = team_counts(r)
+    p.team = 0 if counts[0] <= counts[1] else 1
     used = {q.tag for q in r.players.values()}
     p.tag = next(n for n in range(1, MAX_PLAYERS + 1) if n not in used)
     r.players[p.id] = p
@@ -227,7 +219,7 @@ def join(p, msg):
     bcast(r, lobby_msg(r))
     if r.phase == 'play':  # late join drops straight into the match
         bcast(r, start_msg(r))
-        spawn(r, p)
+        revive(r, p)
 
 
 def leave(p):
@@ -259,26 +251,19 @@ def on_msg(p, msg):
     if not r:
         return
     if t == 's':
-        p.p = vec3(msg.get('p') or [0, 0, 0])
-        p.yaw = float(msg.get('y') or 0)
-        p.pitch = float(msg.get('x') or 0)
         p.sh = bool(msg.get('sh'))
-    elif t == 'shot':
-        bcast(r, {'t': 'shot', 'id': p.id, 'a': vec3(msg.get('a') or []), 'b': vec3(msg.get('b') or []),
-                  'w': 1 if msg.get('w') else 0}, skip=p)
-    elif t == 'hit':
-        on_hit(r, p, msg)
-    elif t == 'emp':
-        bcast(r, {'t': 'emp', 'p': vec3(msg.get('p') or [])}, skip=p)
+    elif t == 'taghit':
+        if r.phase == 'play' and not p.dead:
+            on_tag_hit(r, p, msg)
+    elif t == 'bodyhit':
+        if r.phase == 'play' and not p.dead:
+            on_body_hit(r, p)
     elif t == 'team' and r.phase == 'lobby':
         other = 1 - p.team
         if team_counts(r)[other] >= TEAM_SIZE:
             send(p, {'t': 'error', 'msg': '%s team is full (%d players max)' % (('Red', 'Blue')[other], TEAM_SIZE)})
             return
         p.team = other
-        bcast(r, lobby_msg(r))
-    elif t == 'field' and p.id == r.host and r.phase == 'lobby' and msg.get('field') in FIELDS:
-        r.field = msg['field']
         bcast(r, lobby_msg(r))
     elif t == 'tag' and r.phase == 'lobby':
         try:
@@ -368,12 +353,7 @@ async def handle(reader, writer):
     if route == '/health':  # lets the GitHub Pages copy of the game wake a sleeping server
         writer.write(b'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n'
                      b'Access-Control-Allow-Origin: *\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nok')
-        try:
-            await writer.drain()
-        finally:
-            writer.close()
-        return
-    if method in ('GET', 'HEAD') and route in ('/', '/index.html'):
+    elif method in ('GET', 'HEAD') and route in ('/', '/index.html'):
         with open(os.path.join(ROOT, 'index.html'), 'rb') as f:
             body = f.read()
         writer.write(('HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: %d\r\n'
@@ -396,13 +376,12 @@ async def ticker():
             if r.phase == 'play':
                 for p in r.players.values():
                     if p.dead and now >= p.respawn:
-                        spawn(r, p)
-                    elif not p.dead and p.hp < 100 and now - p.last_hurt > 4:
-                        p.hp = min(100.0, p.hp + 8 * TICK)
+                        revive(r, p)
+                    elif not p.dead and p.hp < 100 and now - p.last_hurt > 5:
+                        p.hp = min(100.0, p.hp + 6 * TICK)
                 bcast(r, {'t': 'snap', 'ts': r.team_score, 'pl': [
-                    [p.id, p.name, p.team, p.p[0], p.p[1], p.p[2], round(p.yaw, 3), round(p.pitch, 3),
-                     1 if p.sh else 0, round(p.hp), 1 if p.dead else 0, p.score, p.deaths]
-                    for p in r.players.values()]})
+                    [p.id, p.name, p.team, p.tag, 1 if p.sh else 0, round(p.hp), 1 if p.dead else 0,
+                     p.score, p.kos, p.hits, p.deaths] for p in r.players.values()]})
             elif r.phase == 'end' and now >= r.end_at:
                 r.phase = 'lobby'
                 bcast(r, lobby_msg(r))

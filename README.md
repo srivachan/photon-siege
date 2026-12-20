@@ -1,20 +1,26 @@
 # Photon Siege
 
-A first-person neon arena shooter that runs in the browser (three.js, no build step).
+A camera shooter for phones that runs in the browser (three.js, no build step). Your real home, seen through the rear camera, is the battlefield. There is no virtual arena.
 
-- **Solo:** hold off endless drone waves, shoot incoming orbs, raise your barrier, throw EMPs and buy upgrades between waves. Every 5th wave brings a boss.
-- **Multiplayer:** Red vs Blue team battles, up to 6 players per team, over your local network.
+- **Solo:** drones fly around your room over the camera view. Turn your body to aim, shoot them and their orbs, raise your barrier, throw EMPs and buy upgrades between waves. Every 5th wave brings a boss.
+- **Team battle:** Red vs Blue, up to 6 players per team. Hide around the house, find the other team through your camera and shoot them.
 
-## Play solo
+## Weapon
 
-Open the GitHub Pages site, or open `index.html` in any modern browser.
+The Photon P9 pistol: 12-round magazine, about 1.5 s reload (automatic when empty), AIM zooms 2×.
 
-Controls: mouse to aim, left click to fire, right click / Shift for the barrier, Q or the mouse wheel to swap weapons, G for the EMP. On phones, use the on-screen buttons. Motion aim and the camera backdrop need HTTPS.
+Controls on phones: **FIRE**, **AIM**, **RELOAD**, hold **SHIELD**, and **EMP** in solo. On a computer: left click fire, right click aim, R reload, Shift shield, G EMP, Tab scoreboard.
 
-## Battlefields
+The camera and motion aim need HTTPS, so play from the GitHub Pages site or the Render address.
 
-- **Virtual arena:** a neon arena with cover. Move with WASD (or drag on the left side of a phone screen).
-- **My surroundings (camera):** play in your real home. Each phone shows its rear camera, and every player wears a numbered QR tag on their chest (use **Print all tags** in the lobby, or **Show my tag** on a second screen). Aim the crosshair at an opponent's tag and fire. Tags read best within about 3 metres in good light; bigger prints read from farther away. Needs HTTPS (the GitHub Pages site or the Render address).
+## How team hits work
+
+- Put the crosshair on a person and fire. The phone detects people with TensorFlow.js (COCO-SSD, loaded in the lobby). A body hit scores **+1** for your team, at most one per second per player.
+- Each player can also wear a numbered QR tag on their chest (**Print all tags** in the lobby, or **Show my tag** on a second screen). When a tag is readable, the hit takes 25 health from that player; at 0 they are knocked out for 5 seconds and your team scores **+3**.
+- A readable teammate's tag blocks the shot, so allies are protected. A person without a readable tag counts as an opponent.
+- First team to **30** wins. Tags read best within about 3 metres in good light.
+
+Play in a cleared space. Walk, don't run, and take care on stairs.
 
 ## Play multiplayer online
 
@@ -24,13 +30,12 @@ The multiplayer server runs on [Render](https://render.com) from `render.yaml` (
 
 If the service ends up at a different address, update `MP_SERVER` in `index.html`.
 
-## Play multiplayer (same Wi-Fi)
+## Run the server yourself
 
-Multiplayer needs the small game server (Python 3, standard library only):
+The game server is Python 3, standard library only:
 
 ```bash
 python3 server.py
 ```
 
-It prints a link such as `http://192.168.x.x:8765`. Everyone on the same network opens it, picks **Multiplayer**, and joins the same room code. The first team to 20 tags wins.
-
+It prints a link such as `http://192.168.x.x:8765`. Phones need HTTPS for the camera, so a plain LAN address only works for testing on a computer.
